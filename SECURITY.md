@@ -70,4 +70,4 @@ CrashWise processes **untrusted input** at multiple layers. The description belo
 
 ## Dependencies
 
-CrashWise pins its direct Rust dependencies in `Cargo.toml`. `Cargo.lock` is listed in `.gitignore` and is not tracked in this repository, so the lockfile is not shipped with the repo and downstream builds are not pinned by a repo lockfile. Report suspicious dependency behavior to the security contact above.
+CrashWise pins its direct Rust dependencies in `Cargo.toml`, and `Cargo.lock` **is** tracked in this repository: the lockfile is shipped with the repo and downstream builds are pinned by it. Report suspicious dependency behavior to the security contact above.
