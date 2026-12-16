@@ -8,7 +8,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Rust: 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Status](https://img.shields.io/badge/Status-Experimental%20Pre--Alpha-red.svg)](ROADMAP.md)
-[![Verification](https://img.shields.io/badge/Victory%20Audit-Certified%20CLEAN-brightgreen.svg)](TEST_READY.md)
 [![Organization](https://img.shields.io/badge/Maintained%20By-Nadi%20Corporation-blue.svg)](https://github.com/NadiCorporation)
 
 <p align="center">
@@ -38,11 +37,11 @@ Unlike traditional fuzzers that require manually handcrafted test harnesses or l
 
 ## 2. Core Architecture
 
-CrashWise is organized as an **8-crate zero-dependency Rust workspace** paired with a real-time **Next.js 15 Web Command Center**:
+CrashWise is organized as an **8-crate Rust workspace** (with external crate dependencies declared in `Cargo.toml`) paired with a real-time **Next.js 14 Web Command Center**:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│               Operator Plane: Next.js 15 Web Command Center            │
+│               Operator Plane: Next.js 14 Web Command Center            │
 │   Real-Time SSE Telemetry • Live Log Streaming • Crash & PoC Explorer │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ Axum REST + Server-Sent Events (SSE)
@@ -67,12 +66,12 @@ CrashWise is organized as an **8-crate zero-dependency Rust workspace** paired w
 
 ### 🌲 System V AMD64 Recursive AST Layout Resolver (`crashwise-ast`)
 - Deterministic Tree-sitter parsing for C and C++ source trees with zero regex heuristic dependency.
-- Recursive memory layout engine calculating field offsets, struct/union variants, `#pragma pack(n)` packing directives, and zero-width bitfield realignments with **100% GCC compiler oracle fidelity**.
+- Recursive memory layout engine calculating field offsets, struct/union variants, `#pragma pack(n)` packing directives, and zero-width bitfield realignments. A claim of **100% GCC compiler oracle fidelity** for this resolver is **Unverified** — it has not been re-run against a GCC oracle by the current maintainers.
 - Dangerous memory sink reachability mapping (`memcpy`, `strcpy`, `sprintf`, `alloca`, `malloc`, `free`).
 
 ### ⚡ In-Process LibAFL Engine & Rootless Sandbox (`crashwise-engine`)
 - Native in-process `LibAFL` fuzzing runner utilizing a **64KB POSIX shared-memory bitmap (`shm`)** with saturation-protected 8-bit counters.
-- **Ultra-High Throughput**: Exceeds **10,000 executions/second** on single-core benchmark targets (6.7× faster than subprocess-based fuzzers).
+- **Throughput claim (Unverified)**: a figure of **10,000 executions/second** on single-core benchmark targets (and 10,146.3 execs/sec in the CHANGELOG) is **Unverified** — it has not been re-run, and the in-repo benchmark path does not measure it (see §5 note). Do not cite it as a measured result.
 - **4-Tier Rootless Linux Sandbox**: Enforces isolation via cgroups v2 resource accounting, unprivileged Linux namespaces (User, Mount, PID, IPC), Seccomp BPF syscall whitelisting, and strict POSIX `rlimits`.
 
 ### 🛡️ 5-Stage Closed-Loop Automated Patch Verifier (`crashwise-triage`)
@@ -81,11 +80,11 @@ Automated remediation is never trusted on paper—every candidate fix passes a s
 2. **Atomic Unified Diff Application**: Transactional `PatchApplier` with RAII `PatchGuard` automatic rollback on any failure. Guarded against directory traversal (`../`) and backup collisions.
 3. **ASan Target Rebuild**: Recompiles the target library with AddressSanitizer and UndefinedBehaviorSanitizer instrumentation.
 4. **Clean Standalone `poc.c` Replay**: Asserts zero sanitizer violations, segmentation faults, or memory leaks post-patch.
-5. **Regression Suite Assertion**: Executes the target's original test suite to ensure the patch introduces zero behavioral regressions.
+5. **Regression Suite Assertion**: Executes the target's original test suite **only if a regression command is configured**. In every production path at this version no regression command is set, so Stage 5 **passes by default without running anything** — a `verified` result at this version therefore means stages 1–4 ran, plus Stage 5 **not run**. Never quote a result from this version as "5/5 stages passed".
 
 ### 🧠 Cognitive Feedback Memory & Self-Correction (`crashwise-agent`)
 - SQLite-backed `agent_feedback_memory` table tracking previous Clang diagnostic errors, coverage-expanding tokens, and successful repair diffs.
-- Lexical diagnostic token overlap retriever dynamically injects high-relevance repair exemplars into prompt contexts, achieving an **81.82% first-attempt compilation success rate** on complex C targets.
+- Lexical diagnostic token overlap retriever dynamically injects high-relevance repair exemplars into prompt contexts, with a reported **81.82% (9/11) first-attempt compilation success rate** on C targets. That rate is **Unverified** — small sample (9 of 11), not re-run.
 
 ### 🎯 Real-World CVE Benchmark Suite (`crashwise-build` & `crashwise-cli`)
 - Built-in `TargetManager` and `TargetBuilder` supporting authentic compilation and testing for industry benchmark targets: `cJSON`, `zlib`, `libpng`, and `sqlite3`.
@@ -156,23 +155,11 @@ CrashWise enforces rigorous multi-tiered quality gates:
 cargo check --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Run all 357 unit tests across all 8 crates
+# Test counts below are counted from source, not run results (see the table note).
 cargo test --workspace
-
-# Run the 124 multi-tier opaque-box integration tests
-cargo test -p crashwise-e2e-tests --test e2e_test_suite
 ```
 
-| Test Tier | Description | Test Count | Result |
-| :--- | :--- | :---: | :---: |
-| **Tier 1** | Feature Coverage (AST, Shm, Sandbox, ASan, PoC, Patches) | 21 tests | **PASSED** |
-| **Tier 2** | Boundary & Corner Cases (Circular structs, corrupted diffs, rlimits) | 33 tests | **PASSED** |
-| **Tier 3** | Cross-Feature Integration (Fuzz $\rightarrow$ Triage $\rightarrow$ Patch rollback) | 16 tests | **PASSED** |
-| **Tier 4** | Real-World CVE Scenarios (cJSON, zlib, libpng, sqlite3) | 16 tests | **PASSED** |
-| **Tier 5** | White-Box Adversarial Stress (Shm saturation, Seccomp BPF, crash signals) | 38 tests | **PASSED** |
-| **Total** | **Comprehensive Full Workspace Test Suite** | **481 tests** | **100% PASS** |
-
-> Method note — repo claims, not yet independently re-run: the test counts above (357 unit + 124 integration = 481), the 10,146.3 execs/sec single-core throughput, the 81.82% first-attempt harness compilation rate (9/11 targets, a small sample), and the 100% GCC oracle fidelity figure are taken from the repo's CHANGELOG at v0.2.0-alpha. They are internally consistent, but they have not been re-run from a clean checkout in this truth pass. Treat them as claims to be reproduced in the benchmark milestone, with command, target version, time, and result recorded, before repeating them as verified results.
+**Test counts — corrected taxonomy (counted from source at a5a8718, 11 Dec 2026; not a run result):** the workspace contains **357 tests in total — 23 inline unit tests + 210 integration tests (`crates/*/tests`) + 124 end-to-end tests (root `tests/`, Tiers 1–5: 55 + 35 + 16 + 15 + 3)**. Earlier wording in this project ("357 unit tests + 124 E2E", and a "481 tests, 100% PASS" table) double-counted the 124 and is **retracted**. Whether these 357 tests compile or pass is **Unverified** until a recorded `cargo test --workspace` run (commit, host, toolchain, date) is published; no pass claim is made here.
 
 ---
 
