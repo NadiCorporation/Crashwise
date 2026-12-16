@@ -211,6 +211,65 @@ impl CgroupV2Manager {
         debug!("Attached pid {pid} to cgroup {}", cgroup_dir.display());
         Ok(())
     }
+
+    /// Prove that processes can actually be MIGRATED into a child cgroup
+    /// from the current execution context — not merely that a delegated
+    /// subtree exists on disk.
+    ///
+    /// Existence is not migratability: cgroup v2 migration requires write
+    /// permission on the common ancestor of the source and destination
+    /// cgroups, which an unprivileged caller outside a delegated subtree
+    /// does not have (the attach then fails with EACCES). Contexts known
+    /// to differ on exactly this point: a systemd user scope (delegated —
+    /// migratable), a system service / SSH session outside the user
+    /// subtree (not migratable), and CI hosted runners (a cgroup
+    /// directory is detectable and creatable, but migration of another
+    /// process does not take).
+    ///
+    /// The probe creates a child cgroup, attaches the CURRENT process,
+    /// verifies the process is listed in the child's `cgroup.procs`,
+    /// and migrates it back to the parent before returning.
+    pub fn verify_migratability(config: &SandboxConfig) -> bool {
+        let guard = match Self::create_sandbox_cgroup(config) {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        let pid = std::process::id();
+        if Self::attach_process(guard.path(), pid).is_err() {
+            return false;
+        }
+        let listed = fs::read_to_string(guard.path().join("cgroup.procs"))
+            .map(|procs| procs.lines().any(|l| l.trim() == pid.to_string()))
+            .unwrap_or(false);
+        // Migrate back to the parent regardless of the outcome, so the
+        // probe leaves the calling process where it started — and
+        // CONFIRM the migration registered before the guard goes away.
+        // On this code line the guard's Drop still writes cgroup.kill,
+        // so an unregistered migration back would let Drop SIGKILL the
+        // caller (this hazard was observed on CS30 during Stage 3 and
+        // is why the probe confirms its own migration, forgets the
+        // guard, and removes the directory itself — the manual remove
+        // succeeds only when the cgroup is empty).
+        if let Some(parent) = guard.path().parent() {
+            let _ = fs::write(parent.join("cgroup.procs"), format!("{pid}\n"));
+        }
+        {
+            let procs_path = guard.path().join("cgroup.procs");
+            for _ in 0..50 {
+                let still_listed = fs::read_to_string(&procs_path)
+                    .map(|procs| procs.lines().any(|l| l.trim() == pid.to_string()))
+                    .unwrap_or(false);
+                if !still_listed {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let cgroup_path = guard.path().to_path_buf();
+        std::mem::forget(guard);
+        let _ = fs::remove_dir(&cgroup_path);
+        listed
+    }
 }
 
 // ---------------------------------------------------------------------------

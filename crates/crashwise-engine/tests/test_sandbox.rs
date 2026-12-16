@@ -23,47 +23,69 @@ fn test_sandbox_config_defaults() {
 
 #[test]
 fn test_cgroups_v2_detection_and_creation() {
-    if RootlessSandbox::is_cgroups_v2_available() {
-        let config = SandboxConfig::default();
-        let guard = CgroupV2Manager::create_sandbox_cgroup(&config)
-            .expect("Failed to create rootless cgroup v2 sandbox");
-
-        let cgroup_dir = guard.path().to_path_buf();
-        assert!(cgroup_dir.exists(), "Cgroup directory should exist");
-
-        // Verify memory.max
-        let mem_file = cgroup_dir.join("memory.max");
-        if mem_file.exists() {
-            let mem_val = std::fs::read_to_string(&mem_file).unwrap_or_default();
-            assert!(
-                mem_val.trim() == "2147483648" || mem_val.trim() == "max",
-                "Unexpected memory.max: {}",
-                mem_val
-            );
-        }
-
-        // Verify attach_process using a spawned child process
-        if let Ok(mut child) = std::process::Command::new("sleep").arg("60").spawn() {
-            let child_pid = child.id();
-            let _ = CgroupV2Manager::attach_process(&cgroup_dir, child_pid);
-
-            // Verify child was attached
-            let procs_file = cgroup_dir.join("cgroup.procs");
-            if let Ok(procs) = std::fs::read_to_string(&procs_file) {
-                assert!(procs.lines().any(|l| l.trim() == child_pid.to_string()));
-            }
-
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-
-        // Verify RAII cleanup on drop
-        drop(guard);
-
-        // After drop, directory is cleaned up
-    } else {
+    if !RootlessSandbox::is_cgroups_v2_available() {
         println!("Note: Rootless cgroups v2 not available in current test environment; skipped cgroup write check.");
+        return;
     }
+
+    let config = SandboxConfig::default();
+
+    // Existence of a delegated subtree is NOT migratability: from a
+    // context outside the delegated subtree every attach fails EACCES
+    // even though the subtree is right there, and CI hosted runners
+    // present the same shape (a cgroup directory is detectable and a
+    // child cgroup creatable, but migration does not take). Gate the
+    // enforcement assertions on the migratability probe; where
+    // migration is not permitted from this context, the honest outcome
+    // is that the capability is absent here — reported, not failed,
+    // and never converted into a pass by discarding the attach result.
+    if !CgroupV2Manager::verify_migratability(&config) {
+        println!(
+            "Note: cgroup subtree exists but process migration is not permitted from this execution context; enforcement not asserted."
+        );
+        return;
+    }
+
+    let guard = CgroupV2Manager::create_sandbox_cgroup(&config)
+        .expect("Failed to create rootless cgroup v2 sandbox");
+
+    let cgroup_dir = guard.path().to_path_buf();
+    assert!(cgroup_dir.exists(), "Cgroup directory should exist");
+
+    // Verify memory.max
+    let mem_file = cgroup_dir.join("memory.max");
+    if mem_file.exists() {
+        let mem_val = std::fs::read_to_string(&mem_file).unwrap_or_default();
+        assert!(
+            mem_val.trim() == "2147483648" || mem_val.trim() == "max",
+            "Unexpected memory.max: {}",
+            mem_val
+        );
+    }
+
+    // Verify attach_process using a spawned child process. The attach
+    // result is asserted, never discarded: a silent attach failure is
+    // exactly how an unenforced sandbox used to pass as enforced.
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("failed spawning sleep child");
+    let child_pid = child.id();
+    CgroupV2Manager::attach_process(&cgroup_dir, child_pid)
+        .expect("attach_process must succeed in a migratable context");
+
+    let procs_file = cgroup_dir.join("cgroup.procs");
+    let procs = std::fs::read_to_string(&procs_file).expect("cgroup.procs must be readable");
+    assert!(
+        procs.lines().any(|l| l.trim() == child_pid.to_string()),
+        "attached child pid {child_pid} must be listed in cgroup.procs"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // Verify RAII cleanup on drop
+    drop(guard);
 }
 
 #[test]
